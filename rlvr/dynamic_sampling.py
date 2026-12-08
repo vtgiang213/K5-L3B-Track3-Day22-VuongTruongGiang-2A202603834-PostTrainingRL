@@ -5,6 +5,12 @@ reward từng nhóm vào `offer`, hỏi `done` để biết có cần sinh thêm
 `take` để ghép batch huấn luyện. Lớp không biết gì về tensor hay model, nên chấm được trên CPU.
 """
 
+import math
+
+
+def _finite_number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
 
 def is_signal_group(rewards: list[float], tol: float = 1e-6) -> bool:
     """Trả True nếu nhóm có tín hiệu học (signal group), xem slide 57 và 62.
@@ -17,7 +23,11 @@ def is_signal_group(rewards: list[float], tol: float = 1e-6) -> bool:
     # Pseudo-code
     # 1. Kiểm tra rewards (list số thực hữu hạn, >= 2 phần tử, không bool) và tol -> ValueError.
     # 2. return max(rewards) - min(rewards) > tol
-    raise NotImplementedError("TODO CP3: is_signal_group")
+    if (not isinstance(rewards, list) or len(rewards) < 2
+            or any(not _finite_number(reward) for reward in rewards)
+            or not _finite_number(tol) or tol < 0):
+        raise ValueError("Expected finite group rewards and a nonnegative tolerance")
+    return max(rewards) - min(rewards) > tol
 
 
 class DynamicSampler:
@@ -37,7 +47,16 @@ class DynamicSampler:
         # 1. Kiểm tra need, max_rounds, tol -> ValueError.
         # 2. Lưu need, max_rounds, tol; rounds = 0; groups_generated = 0
         # 3. kept = [] (nhóm có tín hiệu), spare = [] (nhóm zero-std để bù)
-        raise NotImplementedError("TODO CP3: DynamicSampler.__init__")
+        if (type(need) is not int or need < 1 or type(max_rounds) is not int or max_rounds < 1
+                or not _finite_number(tol) or tol < 0):
+            raise ValueError("Invalid batch size, generation limit or tolerance")
+        self.need = need
+        self.max_rounds = max_rounds
+        self.tol = tol
+        self.rounds = 0
+        self.groups_generated = 0
+        self._kept = []
+        self._spare = []
 
     def offer(self, group_rewards: list[list[float]]) -> list[int]:
         """Nhận reward của các nhóm trong một vòng, trả chỉ số toàn cục của nhóm được giữ.
@@ -54,17 +73,31 @@ class DynamicSampler:
         #        không có tín hiệu -> thêm vào spare
         # 3. rounds += 1; groups_generated += len(group_rewards)
         # 4. return các chỉ số được giữ trong vòng này
-        raise NotImplementedError("TODO CP3: DynamicSampler.offer")
+        if self.done():
+            raise RuntimeError("Sampling is complete")
+        if not isinstance(group_rewards, list):
+            raise ValueError("Expected a list of reward groups")
+        signals = [is_signal_group(rewards, self.tol) for rewards in group_rewards]
+        kept = []
+        for index, signal in enumerate(signals, self.groups_generated):
+            if signal and len(self._kept) < self.need:
+                self._kept.append(index)
+                kept.append(index)
+            elif not signal:
+                self._spare.append(index)
+        self.rounds += 1
+        self.groups_generated += len(signals)
+        return kept
 
     def done(self) -> bool:
         """True khi đã giữ đủ need nhóm có tín hiệu hoặc đã dùng hết max_rounds vòng."""
         # return đủ need nhóm trong kept hoặc rounds >= max_rounds
-        raise NotImplementedError("TODO CP3: DynamicSampler.done")
+        return len(self._kept) == self.need or self.rounds >= self.max_rounds
 
     def missing(self) -> int:
         """Số nhóm có tín hiệu còn thiếu để đủ need (không âm)."""
         # return need - len(kept)
-        raise NotImplementedError("TODO CP3: DynamicSampler.missing")
+        return self.need - len(self._kept)
 
     def take(self) -> dict:
         """Trả kế hoạch ghép batch, chỉ gọi được khi done() là True (nếu không: RuntimeError).
@@ -84,4 +117,13 @@ class DynamicSampler:
         # 2. filled = spare[: need - len(kept)]
         # 3. return dict mới: kept, filled, rounds, groups_generated, need,
         #    signal_rate = len(kept) / need
-        raise NotImplementedError("TODO CP3: DynamicSampler.take")
+        if not self.done():
+            raise RuntimeError("Sampling is still in progress")
+        return {
+            "kept": self._kept.copy(),
+            "filled": self._spare[:self.missing()],
+            "rounds": self.rounds,
+            "groups_generated": self.groups_generated,
+            "need": self.need,
+            "signal_rate": len(self._kept) / self.need,
+        }
