@@ -1,5 +1,12 @@
 """Scalar exercises for grouped policy objectives."""
 
+import math
+from statistics import mean, stdev
+
+
+def _finite_number(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
 
 def group_advantages(rewards: list[float], G: int, scale: str = "group",
                      eps: float = 1e-4) -> tuple[list[float], float]:
@@ -26,7 +33,22 @@ def group_advantages(rewards: list[float], G: int, scale: str = "group",
     #        mẫu số: group -> std_g + eps, batch -> batch_std + eps, none -> 1
     #        advantage_i = (r_i - mean_g) / mẫu số   (mẫu số = 0 -> 0)
     # 4. return (advantages, số nhóm zero-std / số nhóm)
-    raise NotImplementedError("TODO CP2: group_advantages")
+    if (not isinstance(rewards, list) or type(G) is not int or G < 1 or len(rewards) % G
+            or not _finite_number(eps) or eps < 0 or scale not in ("group", "batch", "none")
+            or any(not _finite_number(reward) for reward in rewards)):
+        raise ValueError("Invalid grouped rewards, scale or epsilon")
+    if not rewards:
+        return [], 0.0
+    batch_std = stdev(rewards) if scale == "batch" and len(rewards) > 1 else 0.0
+    advantages, zero_groups = [], 0
+    for start in range(0, len(rewards), G):
+        group = rewards[start:start + G]
+        center = mean(group)
+        deviation = batch_std if scale == "batch" else (stdev(group) if G > 1 else 0.0)
+        zero_groups += deviation <= 1e-8
+        denominator = 1.0 if scale == "none" else deviation + eps
+        advantages.extend((reward - center) / denominator if denominator else 0.0 for reward in group)
+    return advantages, zero_groups / (len(rewards) // G)
 
 
 def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
@@ -43,7 +65,12 @@ def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
     # 1. Kiểm tra miền -> ValueError. eps_high None -> dùng eps_low.
     # 2. clipped = clamp(ratio, 1 - eps_low, 1 + eps_high)
     # 3. return -min(ratio * adv, clipped * adv)
-    raise NotImplementedError("TODO CP2: clipped_token_loss")
+    upper = eps_low if eps_high is None else eps_high
+    if (not all(_finite_number(value) for value in (ratio, adv, eps_low, upper))
+            or ratio < 0 or eps_low < 0 or upper < 0):
+        raise ValueError("Invalid ratio, advantage or clip range")
+    clipped = min(1.0 + upper, max(1.0 - eps_low, ratio))
+    return float(-min(ratio * adv, clipped * adv))
 
 
 def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_type: str) -> float:
@@ -63,4 +90,22 @@ def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_typ
     # 2. kept_i = các token loss của completion i có mask = 1
     # 3. grpo: trung bình mỗi completion (rỗng -> 0), rồi trung bình các completion
     #    dapo: tổng mọi token giữ lại / tổng số token giữ lại (0 token -> 0.0)
-    raise NotImplementedError("TODO CP2: aggregate_loss")
+    if (loss_type not in ("grpo", "dapo") or not isinstance(per_token, list)
+            or not isinstance(mask, list) or len(per_token) != len(mask)):
+        raise ValueError("Invalid token loss batch, mask or loss type")
+    completion_means = []
+    token_sums = []
+    count = 0
+    for losses, flags in zip(per_token, mask):
+        if (not isinstance(losses, list) or not isinstance(flags, list) or len(losses) != len(flags)
+                or any(not _finite_number(loss) for loss in losses)
+                or any(type(flag) is not int or flag not in (0, 1) for flag in flags)):
+            raise ValueError("Mask must align with finite losses and contain only 0 or 1")
+        kept = [loss for loss, flag in zip(losses, flags) if flag]
+        subtotal = math.fsum(kept)
+        count += len(kept)
+        token_sums.append(subtotal)
+        completion_means.append(subtotal / len(kept) if kept else 0.0)
+    if loss_type == "grpo":
+        return math.fsum(completion_means) / len(completion_means) if completion_means else 0.0
+    return math.fsum(token_sums) / count if count else 0.0
