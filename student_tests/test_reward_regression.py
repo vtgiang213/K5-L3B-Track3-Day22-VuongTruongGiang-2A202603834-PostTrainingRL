@@ -41,7 +41,7 @@ def test_reward_regression_cases():
     assert len(set(CASES)) >= 8
 
 
-def test_scientific_notation_patch_accepts_canonical_integer():
+def test_canonical_integer_control_accepted_by_both_verifiers():
     text = "Tồn đầu kỳ 9, nhập thêm 3.\nĐáp số: 12"
     assert weak_verifier(text, "12") == 1.0
     assert verify_final_line(text, "12", False) == 1.0
